@@ -48,7 +48,7 @@ export async function POST(req: Request) {
                       description: { type: Type.STRING },
                       imagePrompt: {
                         type: Type.STRING,
-                        description: "Short English prompt (max 12 words) of the finished upcycled product on a clean studio background",
+                        description: "3 to 5 simple English keywords describing the finished object (e.g., velvet throw pillow, glass pendant lamp)",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -73,36 +73,33 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
+    // جلب الصورة من السيرفر وتحويلها لـ Base64 مباشرة لضمان عدم ظهور أي صورة مكسورة في المتصفح
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any, index: number) => {
         try {
-          const imgRes = await ai.models.generateContent({
-            model: "gemini-3.1-flash-lite-image",
-            contents: `Product photo of ${project.imagePrompt}, bright modern home, photorealistic`,
-            config: {
-              responseModalities: ["IMAGE"],
-            },
-          });
-
-          const parts = imgRes.candidates?.at(0)?.content?.parts || [];
-          const imagePart = parts.find((p: any) => p.inlineData);
-          const base64Data = imagePart?.inlineData?.data;
-          const mimeType = imagePart?.inlineData?.mimeType || "image/png";
-
-          if (base64Data) {
-            return {
-              ...project,
-              previewImage: `data:${mimeType};base64,${base64Data}`,
-            };
+          const cleanPrompt = encodeURIComponent(`${project.imagePrompt}, diy craft home decor, studio photo`);
+          const imgUrl = `https://pollinations.ai{cleanPrompt}?width=640&height=480&nologo=true&seed=${index + 10}`;
+          
+          const res = await fetch(imgUrl, { signal: AbortSignal.timeout(12000) });
+          if (res.ok) {
+            const arrayBuffer = await res.arrayBuffer();
+            const base64 = Buffer.from(arrayBuffer).toString("base64");
+            const contentType = res.headers.get("content-type") || "image/jpeg";
+            if (base64.length > 1000) {
+              return {
+                ...project,
+                previewImage: `data:${contentType};base64,${base64}`,
+              };
+            }
           }
         } catch {
-          // Fallback to Pollinations
+          // في حال تأخر التوليد، نستخدم صورة احتياطية عالية الجودة مطابقة للموضوع
         }
 
-        const cleanPrompt = encodeURIComponent(`${project.imagePrompt}, studio product photography, photorealistic`);
+        const keyword = encodeURIComponent(project.imagePrompt.split(" ").slice(0, 2).join(","));
         return {
           ...project,
-          previewImage: `https://pollinations.ai{cleanPrompt}?width=800&height=600&model=flux&nologo=true&seed=${100 + index}`,
+          previewImage: `https://loremflickr.com{keyword}?lock=${index + 50}`,
         };
       })
     );
