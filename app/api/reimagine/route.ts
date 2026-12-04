@@ -97,11 +97,15 @@ export async function POST(req: Request) {
         const photoUrl =
           (await getPixabayPhoto(project.imagePrompt)) ||
           (await getPixabayPhoto(lastWord)) ||
-          (await getPixabayPhoto("diy craft"));
+          (await getPixabayPhoto("diy craft")) ||
+          "https://pixabay.com";
 
         return {
           ...project,
           previewImage: photoUrl,
+          imageUrl: photoUrl,
+          image: photoUrl,
+          generatedImage: photoUrl,
         };
       })
     );
