@@ -3,29 +3,19 @@ import { NextResponse } from "next/server";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-async function getRealPhotoBase64(searchQuery: string): Promise<string | null> {
+async function getPixabayPhoto(query: string): Promise<string | null> {
   try {
-    // البحث عن صور حقيقية عبر DuckDuckGo / Bing thumbnail سريع ومفتوح دائماً
-    const url = `https://bing.net{encodeURIComponent(
-      searchQuery + " diy craft decor aesthetic"
-    )}&w=800&h=600&c=7&rs=1&p=0`;
+    const apiKey = process.env.PIXABAY_API_KEY;
+    if (!apiKey) return null;
 
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      },
-      signal: AbortSignal.timeout(6000),
-    });
+    const res = await fetch(
+      `https://pixabay.com{apiKey}&q=${encodeURIComponent(query)}&image_type=photo&orientation=horizontal&per_page=3&safesearch=true`,
+      { signal: AbortSignal.timeout(5000) }
+    );
 
     if (!res.ok) return null;
-    const buffer = await res.arrayBuffer();
-    const base64 = Buffer.from(buffer).toString("base64");
-    const mime = res.headers.get("content-type") || "image/jpeg";
-
-    if (base64.length > 1500) {
-      return `data:${mime};base64,${base64}`;
-    }
-    return null;
+    const data = await res.json();
+    return data?.hits?.[0]?.webformatURL || null;
   } catch {
     return null;
   }
@@ -76,7 +66,7 @@ export async function POST(req: Request) {
                       description: { type: Type.STRING },
                       imagePrompt: {
                         type: Type.STRING,
-                        description: "3 to 4 clear English words describing the finished upcycled product (e.g., glass jar succulent planter, hanging pendant lamp, velvet throw pillow)",
+                        description: "2 simple English words for searching a real stock photo of the finished product (e.g., pendant lamp, throw pillow, tote bag, plant pot, wall shelf)",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -103,13 +93,13 @@ export async function POST(req: Request) {
 
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any) => {
-        const photo =
-          (await getRealPhotoBase64(project.imagePrompt)) ||
-          (await getRealPhotoBase64(project.title));
+        const photoUrl =
+          (await getPixabayPhoto(project.imagePrompt)) ||
+          (await getPixabayPhoto(project.title.split(" ").slice(-2).join(" ")));
 
         return {
           ...project,
-          previewImage: photo,
+          previewImage: photoUrl,
         };
       })
     );
