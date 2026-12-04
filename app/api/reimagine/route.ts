@@ -1,21 +1,33 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 
+// يسمح للفانكشن تاخد وقت أطول (تحليل + ٣ صور)
+export const maxDuration = 60;
+
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 export async function POST(req: Request) {
   try {
-    const formData = await req.formData();
-    const file = formData.get("image") as File;
+    // (١) تحقق من نوع الطلب قبل قراءة الفورم — بدل ما يرمي 500 برسالة parser خام
+    const contentType = req.headers.get("content-type") || "";
+    if (!contentType.includes("multipart/form-data")) {
+      return NextResponse.json(
+        { error: "Send multipart/form-data with an image file field" },
+        { status: 400 }
+      );
+    }
 
-    if (!file) {
+    const formData = await req.formData();
+    const file = formData.get("image");
+
+    if (!file || typeof file === "string") {
       return NextResponse.json({ error: "No image uploaded" }, { status: 400 });
     }
 
     const bytes = await file.arrayBuffer();
     const base64Image = Buffer.from(bytes).toString("base64");
 
-    // 1. تحليل الصورة واقتراح 3 مشاريع عبر أحدث موديل سريع ومستقر
+    // (٢) تحليل الصورة واقتراح ٣ مشاريع
     const analysisResponse = await ai.models.generateContent({
       model: "gemini-3.5-flash-lite",
       contents: [
@@ -65,7 +77,7 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
-    // 2. توليد الصور التخيلية عبر Gemini Image (مع بديل تلقائي مجاني في حال انتهاء الحصة)
+    // (٣) توليد الصور التخيلية
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any, index: number) => {
         try {
@@ -88,14 +100,20 @@ export async function POST(req: Request) {
               previewImage: `data:${mimeType};base64,${base64Data}`,
             };
           }
-        } catch {
-          // في حال عدم توفر رصيد صور مجاني، ننتقل تلقائياً للبديل بالأسفل
+
+          // الموديل رد من غير جزء صورة — نسجّل ده بدل ما يعدي في صمت
+          console.error(`No image part returned for project ${index}`);
+        } catch (err) {
+          // (٤) كان catch فاضي — دلوقتي بيطبع سبب الفشل
+          console.error(`Image generation failed for project ${index}:`, err);
         }
 
+        // (٥) بديل pollinations: الفورمات الصح
+        // شغال من غير مفتاح، بس بحد صورة واحدة كل ٤٥ ثانية لكل IP
         const encoded = encodeURIComponent(project.imagePrompt);
         return {
           ...project,
-          previewImage: `https://pollinations.ai{encoded}?width=800&height=600&nologo=true&seed=${Date.now() + index}`,
+          previewImage: `https://image.pollinations.ai/prompt/${encoded}?width=800&height=600&nologo=true&seed=${Date.now() + index}`,
         };
       })
     );
@@ -106,10 +124,10 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error("Gemini Error:", error?.message || error);
+    // (٦) الرسالة للمستخدم عامة، والتفاصيل في اللوج على السيرفر
     return NextResponse.json(
-      { error: error?.message || "Failed to process image" },
+      { error: "Failed to process image. Please try again." },
       { status: 500 }
     );
   }
 }
-
