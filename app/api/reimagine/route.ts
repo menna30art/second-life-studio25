@@ -3,6 +3,29 @@ import { NextResponse } from "next/server";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+async function fetchRealImage(query: string): Promise<string | null> {
+  try {
+    const searchUrl = `https://wikimedia.org{encodeURIComponent(
+      query + " filetype:bitmap"
+    )}&gsrnamespace=6&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=800&format=json&origin=*`;
+
+    const res = await fetch(searchUrl, {
+      headers: { "User-Agent": "SecondLifeStudio/1.0 (educational project)" },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) return null;
+    const json = await res.json();
+    const pages = json?.query?.pages;
+    if (!pages) return null;
+
+    const firstPage: any = Object.values(pages)[0];
+    return firstPage?.imageinfo?.[0]?.thumburl || firstPage?.imageinfo?.[0]?.url || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const formData = await req.formData();
@@ -48,7 +71,7 @@ export async function POST(req: Request) {
                       description: { type: Type.STRING },
                       imagePrompt: {
                         type: Type.STRING,
-                        description: "3 to 5 simple English keywords describing the finished object (e.g., velvet throw pillow, glass pendant lamp)",
+                        description: "Simple 2-word English noun for the final product (e.g., pendant lamp, flower vase, storage jar, tote bag, wall shelf)",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -73,33 +96,16 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
-    // جلب الصورة من السيرفر وتحويلها لـ Base64 مباشرة لضمان عدم ظهور أي صورة مكسورة في المتصفح
     const projectsWithImages = await Promise.all(
-      data.projects.map(async (project: any, index: number) => {
-        try {
-          const cleanPrompt = encodeURIComponent(`${project.imagePrompt}, diy craft home decor, studio photo`);
-          const imgUrl = `https://pollinations.ai{cleanPrompt}?width=640&height=480&nologo=true&seed=${index + 10}`;
-          
-          const res = await fetch(imgUrl, { signal: AbortSignal.timeout(12000) });
-          if (res.ok) {
-            const arrayBuffer = await res.arrayBuffer();
-            const base64 = Buffer.from(arrayBuffer).toString("base64");
-            const contentType = res.headers.get("content-type") || "image/jpeg";
-            if (base64.length > 1000) {
-              return {
-                ...project,
-                previewImage: `data:${contentType};base64,${base64}`,
-              };
-            }
-          }
-        } catch {
-          // في حال تأخر التوليد، نستخدم صورة احتياطية عالية الجودة مطابقة للموضوع
-        }
+      data.projects.map(async (project: any) => {
+        const realImg =
+          (await fetchRealImage(project.imagePrompt)) ||
+          (await fetchRealImage(project.title.split(" ").slice(-2).join(" "))) ||
+          "https://wikimedia.org";
 
-        const keyword = encodeURIComponent(project.imagePrompt.split(" ").slice(0, 2).join(","));
         return {
           ...project,
-          previewImage: `https://loremflickr.com{keyword}?lock=${index + 50}`,
+          previewImage: realImg,
         };
       })
     );
