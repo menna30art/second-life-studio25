@@ -3,29 +3,6 @@ import { NextResponse } from "next/server";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-async function fetchRealImage(query: string): Promise<string | null> {
-  try {
-    const searchUrl = `https://wikimedia.org{encodeURIComponent(
-      query + " filetype:bitmap"
-    )}&gsrnamespace=6&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=800&format=json&origin=*`;
-
-    const res = await fetch(searchUrl, {
-      headers: { "User-Agent": "SecondLifeStudio/1.0 (educational project)" },
-      signal: AbortSignal.timeout(5000),
-    });
-
-    if (!res.ok) return null;
-    const json = await res.json();
-    const pages = json?.query?.pages;
-    if (!pages) return null;
-
-    const firstPage: any = Object.values(pages)[0];
-    return firstPage?.imageinfo?.[0]?.thumburl || firstPage?.imageinfo?.[0]?.url || null;
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(req: Request) {
   try {
     const formData = await req.formData();
@@ -52,7 +29,7 @@ export async function POST(req: Request) {
                 mimeType: file.type,
               },
             },
-            "Analyze this old, broken, or forgotten object. Invent 3 creative, practical DIY upcycling projects made specifically for this exact piece.",
+            "Analyze this old, broken, or forgotten object. Invent 3 creative, practical DIY upcycling projects made specifically for this exact piece. For each project, also generate a clean, modern flat-vector SVG illustration (viewBox='0 0 600 400') depicting the finished upcycled product in pleasant sage green, warm wood/charcoal, and cream colors.",
           ],
           config: {
             responseMimeType: "application/json",
@@ -69,14 +46,14 @@ export async function POST(req: Request) {
                       difficulty: { type: Type.STRING },
                       timeEstimate: { type: Type.STRING },
                       description: { type: Type.STRING },
-                      imagePrompt: {
+                      svgCode: {
                         type: Type.STRING,
-                        description: "Simple 2-word English noun for the final product (e.g., pendant lamp, flower vase, storage jar, tote bag, wall shelf)",
+                        description: "Complete, valid <svg xmlns='http://w3.org' viewBox='0 0 600 400'>...</svg> vector illustration of the finished upcycled item.",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
                     },
-                    required: ["title", "difficulty", "timeEstimate", "description", "imagePrompt", "materials", "steps"],
+                    required: ["title", "difficulty", "timeEstimate", "description", "svgCode", "materials", "steps"],
                   },
                 },
               },
@@ -96,19 +73,18 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
-    const projectsWithImages = await Promise.all(
-      data.projects.map(async (project: any) => {
-        const realImg =
-          (await fetchRealImage(project.imagePrompt)) ||
-          (await fetchRealImage(project.title.split(" ").slice(-2).join(" "))) ||
-          "https://wikimedia.org";
+    const projectsWithImages = data.projects.map((project: any) => {
+      let cleanSvg = (project.svgCode || "").trim();
+      if (!cleanSvg.startsWith("<svg")) {
+        cleanSvg = `<svg xmlns="http://w3.org" viewBox="0 0 600 400"><rect width="600" height="400" fill="#f4f7f5"/><text x="300" y="200" font-family="sans-serif" font-size="22" fill="#2e7d5b" text-anchor="middle">${project.title}</text></svg>`;
+      }
+      const base64Svg = Buffer.from(cleanSvg).toString("base64");
 
-        return {
-          ...project,
-          previewImage: realImg,
-        };
-      })
-    );
+      return {
+        ...project,
+        previewImage: `data:image/svg+xml;base64,${base64Svg}`,
+      };
+    });
 
     return NextResponse.json({
       objectName: data.objectName,
