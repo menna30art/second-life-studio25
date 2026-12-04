@@ -8,14 +8,14 @@ async function getPixabayPhoto(query: string): Promise<string | null> {
     const apiKey = process.env.PIXABAY_API_KEY;
     if (!apiKey) return null;
 
+    const cleanQuery = query.replace(/[^a-zA-Z0-9 ]/g, "").trim();
     const res = await fetch(
-      `https://pixabay.com{apiKey}&q=${encodeURIComponent(query)}&image_type=photo&orientation=horizontal&per_page=3&safesearch=true`,
-      { signal: AbortSignal.timeout(5000) }
+      `https://pixabay.com{apiKey}&q=${encodeURIComponent(cleanQuery)}&image_type=photo&per_page=3`
     );
 
     if (!res.ok) return null;
     const data = await res.json();
-    return data?.hits?.[0]?.webformatURL || null;
+    return data?.hits?.[0]?.webformatURL || data?.hits?.[0]?.previewURL || null;
   } catch {
     return null;
   }
@@ -66,7 +66,7 @@ export async function POST(req: Request) {
                       description: { type: Type.STRING },
                       imagePrompt: {
                         type: Type.STRING,
-                        description: "2 simple English words for searching a real stock photo of the finished product (e.g., pendant lamp, throw pillow, tote bag, plant pot, wall shelf)",
+                        description: "ONE single common English noun for the final product (e.g., terrarium, lamp, pillow, bag, vase, shelf)",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -93,9 +93,11 @@ export async function POST(req: Request) {
 
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any) => {
+        const lastWord = project.title.split(" ").pop() || "craft";
         const photoUrl =
           (await getPixabayPhoto(project.imagePrompt)) ||
-          (await getPixabayPhoto(project.title.split(" ").slice(-2).join(" ")));
+          (await getPixabayPhoto(lastWord)) ||
+          (await getPixabayPhoto("diy craft"));
 
         return {
           ...project,
