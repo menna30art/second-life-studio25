@@ -6,9 +6,63 @@ export const maxDuration = 60;
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
+const CF_API_TOKEN = process.env.CF_API_TOKEN;
+
+// (أ) توليد صورة من Cloudflare Workers AI (flux-1-schnell) — مجاني وبدون علامة مائية
+async function cloudflareImage(prompt: string): Promise<string | null> {
+  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
+    console.error("Cloudflare env vars are missing");
+    return null;
+  }
+  try {
+    const res = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${CF_API_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt, steps: 4 }),
+      }
+    );
+
+    if (!res.ok) {
+      console.error("Cloudflare image failed:", res.status, await res.text());
+      return null;
+    }
+
+    const ct = res.headers.get("content-type") || "";
+    if (ct.includes("application/json")) {
+      const json: any = await res.json();
+      const b64 = json?.result?.image;
+      if (!b64) {
+        console.error("Cloudflare: no image in response", json?.errors);
+        return null;
+      }
+      return `data:image/png;base64,${b64}`;
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch (err) {
+    console.error("Cloudflare image error:", err);
+    return null;
+  }
+}
+
+// (ب) البديل الأخير: pollinations — شغال من غير مفتاح، بس بحد صورة كل ٤٥ ثانية لكل IP
+function pollinationsImage(prompt: string, index: number) {
+  const encoded = encodeURIComponent(prompt);
+  return `https://image.pollinations.ai/prompt/${encoded}?width=800&height=600&nologo=true&seed=${Math.floor(
+    Math.random() * 1000000
+  ) + index}`;
+}
+
 export async function POST(req: Request) {
   try {
-    // (١) تحقق من نوع الطلب قبل قراءة الفورم — بدل ما يرمي 500 برسالة parser خام
+    // (١) تحقق من نوع الطلب قبل قراءة الفورم
     const contentType = req.headers.get("content-type") || "";
     if (!contentType.includes("multipart/form-data")) {
       return NextResponse.json(
@@ -77,43 +131,20 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
-    // (٣) توليد الصور التخيلية
+    // (٣) توليد الصور التخيلية — Cloudflare الأول، وpollinations لو فشل
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any, index: number) => {
-        try {
-          const imgRes = await ai.models.generateContent({
-            model: "gemini-3.1-flash-lite-image",
-            contents: `Studio product photography of this finished DIY upcycled project in a bright modern home: ${project.imagePrompt}`,
-            config: {
-              responseModalities: ["IMAGE"],
-            },
-          });
+        const fullPrompt = `Studio product photography of this finished DIY upcycled project in a bright modern home: ${project.imagePrompt}`;
 
-          const parts = imgRes.candidates?.at(0)?.content?.parts || [];
-          const imagePart = parts.find((p: any) => p.inlineData);
-          const base64Data = imagePart?.inlineData?.data;
-          const mimeType = imagePart?.inlineData?.mimeType || "image/png";
-
-          if (base64Data) {
-            return {
-              ...project,
-              previewImage: `data:${mimeType};base64,${base64Data}`,
-            };
-          }
-
-          // الموديل رد من غير جزء صورة — نسجّل ده بدل ما يعدي في صمت
-          console.error(`No image part returned for project ${index}`);
-        } catch (err) {
-          // (٤) كان catch فاضي — دلوقتي بيطبع سبب الفشل
-          console.error(`Image generation failed for project ${index}:`, err);
+        const cfImage = await cloudflareImage(fullPrompt);
+        if (cfImage) {
+          return { ...project, previewImage: cfImage };
         }
 
-        // (٥) بديل pollinations: الفورمات الصح
-        // شغال من غير مفتاح، بس بحد صورة واحدة كل ٤٥ ثانية لكل IP
-        const encoded = encodeURIComponent(project.imagePrompt);
+        console.error(`Cloudflare failed for project ${index}, using pollinations`);
         return {
           ...project,
-          previewImage: `https://image.pollinations.ai/prompt/${encoded}?width=800&height=600&nologo=true&seed=${Math.floor(Math.random() * 1000000) + index}`,
+          previewImage: pollinationsImage(project.imagePrompt, index),
         };
       })
     );
@@ -123,8 +154,7 @@ export async function POST(req: Request) {
       projects: projectsWithImages,
     });
   } catch (error: any) {
-    console.error("Gemini Error:", error?.message || error);
-    // (٦) الرسالة للمستخدم عامة، والتفاصيل في اللوج على السيرفر
+    console.error("Error:", error?.message || error);
     return NextResponse.json(
       { error: "Failed to process image. Please try again." },
       { status: 500 }
