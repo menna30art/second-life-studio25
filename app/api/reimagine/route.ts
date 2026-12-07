@@ -5,12 +5,13 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 async function generateCloudflareImage(prompt: string): Promise<string | null> {
   try {
-    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-    const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
     if (!accountId || !apiToken) return null;
 
+    // استخدام أسرع موديل في Cloudflare (يولد الصورة في أقل من ثانية واحدة)
     const res = await fetch(
-      `https://cloudflare.com{accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+      `https://cloudflare.com{accountId}/ai/run/@cf/bytedance/stable-diffusion-xl-lightning`,
       {
         method: "POST",
         headers: {
@@ -18,18 +19,24 @@ async function generateCloudflareImage(prompt: string): Promise<string | null> {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          prompt: `Studio product photography of a finished DIY upcycled project in a bright modern home: ${prompt}, photorealistic, high quality`,
-          steps: 4,
+          prompt: `Studio product photography of ${prompt}, bright modern home, photorealistic, high quality`,
         }),
       }
     );
 
     if (!res.ok) return null;
-    const data = await res.json();
-    const base64Image = data?.result?.image;
 
-    if (base64Image) {
-      return `data:image/jpeg;base64,${base64Image}`;
+    const contentType = res.headers.get("content-type") || "";
+    // موديل SDXL Lightning يرجع الصورة كملف PNG خام مباشرة
+    if (contentType.includes("image/")) {
+      const arrayBuffer = await res.arrayBuffer();
+      const base64 = Buffer.from(arrayBuffer).toString("base64");
+      return `data:${contentType};base64,${base64}`;
+    }
+
+    const data = await res.json();
+    if (data?.result?.image) {
+      return `data:image/jpeg;base64,${data.result.image}`;
     }
     return null;
   } catch {
@@ -49,7 +56,7 @@ export async function POST(req: Request) {
     const bytes = await file.arrayBuffer();
     const base64Image = Buffer.from(bytes).toString("base64");
 
-    const models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
+    const models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"];
     let analysisResponse = null;
 
     for (const modelName of models) {
@@ -82,7 +89,7 @@ export async function POST(req: Request) {
                       description: { type: Type.STRING },
                       imagePrompt: {
                         type: Type.STRING,
-                        description: "Detailed visual description of the finished upcycled product (e.g., minimalist glass jar terrarium with small succulents on a wooden desk)",
+                        description: "Clear visual description of the finished upcycled product (e.g., minimalist glass jar terrarium with small succulents on a wooden desk)",
                       },
                       materials: { type: Type.ARRAY, items: { type: Type.STRING } },
                       steps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -107,7 +114,6 @@ export async function POST(req: Request) {
 
     const data = JSON.parse(analysisResponse.text!);
 
-    // توليد 3 صور حقيقية مخصصة عبر Cloudflare Flux AI
     const projectsWithImages = await Promise.all(
       data.projects.map(async (project: any) => {
         const aiImage = await generateCloudflareImage(project.imagePrompt);
@@ -128,6 +134,6 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error("API Error:", error?.message || error);
-    return NextResponse.json({ error: "Failed to process image" }, { status: 500 });
+    return NextResponse.json({ error: error?.message || "Failed to process image" }, { status: 500 });
   }
 }
